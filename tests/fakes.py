@@ -9,14 +9,18 @@ from mktdata.source import BAR_COLUMNS, Action
 class FakePriceSource:
     def __init__(self, bars: dict[tuple[str, str], pd.DataFrame] | None = None,
                  actions: dict[str, list[Action]] | None = None,
-                 fail: set[str] | frozenset[str] | tuple = ()):
+                 fail: set[str] | frozenset[str] | tuple = (),
+                 on_fetch=None):
         self.bars = bars or {}
         self.actions = actions or {}
         self.fail = set(fail)
+        self.on_fetch = on_fetch  # called as on_fetch(symbol, interval); may raise
         self.calls: list[tuple] = []
 
     def fetch_bars(self, symbol, interval, start):
         self.calls.append(("fetch_bars", symbol, interval, start))
+        if self.on_fetch is not None:
+            self.on_fetch(symbol, interval)
         if symbol in self.fail:
             raise RuntimeError(f"fake failure for {symbol}")
         df = self.bars.get((symbol, interval))
