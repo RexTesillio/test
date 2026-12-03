@@ -122,3 +122,11 @@ def test_upsert_actions_returns_only_new(conn):
     rows = conn.execute(
         "SELECT date, kind, value, recorded_at FROM corporate_actions ORDER BY date").fetchall()
     assert rows == [("2024-01-02", "split", 2.0, 10), ("2024-02-01", "dividend", 0.5, 20)]
+
+
+def test_touch_unchanged_updates_fetched_at_without_revision(conn):
+    upsert_bars(conn, "AAA", "1d", _df(3), 1, 10)
+    r = upsert_bars(conn, "AAA", "1d", _df(3), 2, 20, touch_unchanged=True)
+    assert (r.inserted, r.revised) == (0, 0)
+    assert {x[0] for x in conn.execute("SELECT fetched_at FROM bars")} == {20}
+    assert _count(conn, "bar_revisions") == 0

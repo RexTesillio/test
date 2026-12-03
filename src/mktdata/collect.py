@@ -60,7 +60,9 @@ def _collect_symbol(conn: sqlite3.Connection, source: PriceSource, symbol: str, 
                 df = pd.DataFrame(columns=BAR_COLUMNS)  # unknown / delisted ticker
             else:
                 raise
-        up: UpsertResult = upsert_bars(conn, symbol, interval, df, run_id, now)
+        full_1d = bool(new) and interval == "1d"
+        up: UpsertResult = upsert_bars(conn, symbol, interval, df, run_id, now,
+                                       touch_unchanged=full_1d)
         result.rows_inserted += up.inserted
         result.rows_revised += up.revised
         if interval == "1d" and new:

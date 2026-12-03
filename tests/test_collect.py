@@ -201,3 +201,19 @@ def test_actions_recorded_only_after_daily_refetch_succeeds(conn):
     assert r2.new_actions == acts
     rec = conn.execute("SELECT recorded_at FROM corporate_actions").fetchone()[0]
     assert rec == NOW
+
+
+def test_split_refetch_touches_unchanged_rows_so_reader_does_not_double_adjust(conn):
+    from mktdata.reader import read_bars
+    _add(conn, "AAA")
+    day = D - 86400
+    # rows already stored on the post-split basis (fetched before the split was recorded)
+    _seed(conn, "AAA", "1d", day)
+    bars = _df([day])  # identical values on refetch -> unchanged rows
+    src = FakePriceSource(bars={("AAA", "1d"): bars},
+                          actions={"AAA": [Action(_utc(D).strftime("%Y-%m-%d"), "split", 2.0)]})
+    _run(conn, src, ["AAA"])
+    assert conn.execute("SELECT fetched_at FROM bars").fetchone()[0] == NOW
+    assert conn.execute("SELECT COUNT(*) FROM bar_revisions").fetchone()[0] == 0
+    out = read_bars(conn, "AAA", "1d")
+    assert out["close"].tolist() == [1.5] and out["volume"].tolist() == [10]

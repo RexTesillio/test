@@ -44,7 +44,11 @@ def _ohlcv_changed(old, new) -> bool:
 
 
 def upsert_bars(conn: sqlite3.Connection, symbol: str, interval: str,
-                df: pd.DataFrame, run_id: int, now: int) -> UpsertResult:
+                df: pd.DataFrame, run_id: int, now: int,
+                touch_unchanged: bool = False) -> UpsertResult:
+    """Insert/revise bars. ``touch_unchanged`` stamps fetched_at=now on rows whose values
+    are unchanged (no revision), used by the full 1d refetch after a new corporate action
+    so the reader sees every refetched row as post-action basis."""
     result = UpsertResult()
     if df is None or df.empty:
         return result
@@ -77,7 +81,11 @@ def upsert_bars(conn: sqlite3.Connection, symbol: str, interval: str,
                     (symbol, interval, ts, *old[:6], old[6], now, run_id))
                 result.revised += 1
             elif old[5] == a:
-                continue  # OHLCV and adj_close equal: leave untouched
+                if touch_unchanged:
+                    conn.execute(
+                        "UPDATE bars SET fetched_at=? WHERE symbol=? AND interval=? AND ts=?",
+                        (now, symbol, interval, ts))
+                continue  # OHLCV and adj_close equal: no revision
             conn.execute(
                 "UPDATE bars SET open=?, high=?, low=?, close=?, volume=?, adj_close=?, "
                 "fetched_at=? WHERE symbol=? AND interval=? AND ts=?",
