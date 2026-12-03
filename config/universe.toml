@@ -1,0 +1,9 @@
+top_n = 10
+inactive_after_empty = 10
+index_etfs = ["SPY", "QQQ", "SOXX"]
+leveraged_etfs = ["QLD", "TQQQ", "QID", "SQQQ", "SSO", "UPRO", "SPXL", "SDS", "SPXU", "SPXS", "SOXL", "SOXS"]
+sector_etfs = ["XLK", "XLC", "XLY", "XLP", "XLE", "XLF", "XLV", "XLI", "XLB", "XLRE", "XLU"]
+asset_etfs = ["TLT", "IEF", "GLD", "SHY"]
+
+# old ticker = new ticker, registered manually
+[aliases]

@@ -29,3 +29,22 @@ class FakePriceSource:
         if symbol in self.fail:
             raise RuntimeError(f"fake failure for {symbol}")
         return list(self.actions.get(symbol, []))
+
+
+class FakeHoldingsSource:
+    def __init__(self, ndx: list[str] | None = None,
+                 etfs: dict[str, list[tuple[str, float]]] | None = None,
+                 fail: set[str] | frozenset[str] | tuple = ()):
+        self.ndx = ndx or []
+        self.etfs = etfs or {}
+        self.fail = set(fail)
+
+    def nasdaq100(self):
+        if "NDX" in self.fail:
+            raise RuntimeError("fake failure for NDX")
+        return list(self.ndx)
+
+    def etf_holdings(self, etf):
+        if etf in self.fail:
+            raise RuntimeError(f"fake failure for {etf}")
+        return list(self.etfs.get(etf, []))
