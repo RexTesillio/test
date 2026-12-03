@@ -78,7 +78,7 @@ def test_fetch_bars_clips_intraday_start_and_sleeps(monkeypatch):
     assert out.empty and list(out.columns) == BAR_COLUMNS
     assert ticker.kwargs["start"] == now - timedelta(days=59)
     assert ticker.kwargs["auto_adjust"] is False and ticker.kwargs["prepost"] is False
-    assert sleeps == [1.5]  # delay 1.5 + jitter 0 (rng returns 0)
+    assert sleeps == [3.0]  # delay 3.0 + jitter 0 (rng returns 0)
 
 
 def test_request_delay_adds_jitter(monkeypatch):
@@ -87,7 +87,7 @@ def test_request_delay_adds_jitter(monkeypatch):
     sleeps = []
     src = YFinanceSource(sleep=sleeps.append, rng=lambda: 0.5)
     src.fetch_bars("SPY", "1d", start=None)
-    assert sleeps == [1.5 + 0.5 * 0.5]
+    assert sleeps == [3.0 + 2.0 * 0.5]
 
 
 class RateLimitedTicker(FakeTicker):
@@ -110,7 +110,7 @@ def test_rate_limit_backs_off_then_succeeds(monkeypatch):
     src = YFinanceSource(sleep=sleeps.append, rng=lambda: 0.0)
     out = src.fetch_bars("SPY", "1d", start=None)
     assert out.empty
-    assert sleeps == [1.5, 60, 1.5, 120, 1.5]
+    assert sleeps == [3.0, 300, 3.0, 600, 3.0]
 
 
 def test_rate_limit_gives_up_after_retries(monkeypatch):
@@ -120,7 +120,7 @@ def test_rate_limit_gives_up_after_retries(monkeypatch):
     src = YFinanceSource(sleep=sleeps.append, rng=lambda: 0.0)
     with pytest.raises(YFRateLimitError):
         src.fetch_bars("SPY", "1d", start=None)
-    assert [s for s in sleeps if s >= 60] == [60, 120, 240]
+    assert [s for s in sleeps if s >= 60] == [300, 600, 1200]
 
 
 @pytest.mark.network
@@ -184,3 +184,27 @@ def test_fetch_bars_other_errors_propagate(monkeypatch):
     src = _source_raising(monkeypatch, RuntimeError("boom"))
     with pytest.raises(RuntimeError):
         src.fetch_bars("SPY", "1d", start=None)
+
+
+def test_long_rest_every_100_requests(monkeypatch):
+    import mktdata.source as source
+    monkeypatch.setattr(source.yf, "Ticker", lambda s: FakeTicker())
+    sleeps = []
+    src = YFinanceSource(sleep=sleeps.append, rng=lambda: 0.0)
+    for _ in range(201):
+        src.fetch_bars("SPY", "1d", start=None)
+    assert sleeps.count(120) == 2          # after request 100 and 200
+    assert sleeps.count(3.0) == 201
+
+
+def test_after_giving_up_later_requests_fail_fast(monkeypatch):
+    import mktdata.source as source
+    monkeypatch.setattr(source.yf, "Ticker", lambda s: RateLimitedTicker(fails=99))
+    sleeps = []
+    src = YFinanceSource(sleep=sleeps.append, rng=lambda: 0.0)
+    with pytest.raises(YFRateLimitError):
+        src.fetch_bars("SPY", "1d", start=None)
+    n = len(sleeps)
+    with pytest.raises(YFRateLimitError):
+        src.fetch_bars("QQQ", "1d", start=None)
+    assert len(sleeps) == n                # no more waiting or calls this run

@@ -7,7 +7,7 @@ Mac mini에서 저장소 루트(예: `/Users/YOUR_USER/mktdata`)에서 순서대
 ```bash
 uv sync                          # 의존성 설치
 uv run mktdata universe refresh  # 유니버스 구성
-uv run mktdata backfill          # 과거 데이터 적재 (약 200종목 — 30분 안팎 걸림)
+uv run mktdata backfill          # 과거 데이터 적재 (약 200종목 — 1시간 30분 안팎 걸림)
 uv run mktdata validate          # 데이터 품질 점검
 ```
 
@@ -18,7 +18,7 @@ CLI는 stdout에 JSON 요약 한 줄만 출력하고 로그는 stderr로 보낸�
 요약 키: `command, status, run_id, started_at, finished_at, duration_s, symbols_processed, rows_inserted, rows_revised, quality_issues, issues_by_kind, errors, inactivated, new_symbols, failure_streak_days, warning`.
 
 ### status 규칙
-- 호출 간격: Yahoo 요청마다 1.5~2.0초 쉰다. "Too Many Requests"를 받으면 60초 → 120초 → 240초 기다렸다 다시 시도하고, 그래도 막히면 그 종목만 에러로 남긴다. 값은 `src/mktdata/source.py`의 `REQUEST_DELAY_S`, `REQUEST_JITTER_S`, `RATE_LIMIT_BACKOFF_S`.
+- 호출 간격 (차단 방지, 일부러 느리게): Yahoo 요청마다 3~5초 쉬고, 100번마다 2분 더 쉰다. "Too Many Requests"를 받으면 5분 → 10분 → 20분 기다렸다 다시 시도한다. 그래도 막히면 그 실행의 남은 요청은 바로 포기하고(종목마다 또 기다리지 않음) 다음 날 이어서 받는다. 이 경우 실패 종목이 절반을 넘으므로 텔레그램에 `error`로 뜬다. 매일 실행도 약 1시간~1시간 30분 걸린다. 값은 `src/mktdata/source.py`의 `REQUEST_DELAY_S`, `REQUEST_JITTER_S`, `REST_EVERY_N`, `REST_S`, `RATE_LIMIT_BACKOFF_S`.
 - `backfill`/`update`/`daily`: 요청 종목 중 하나도 성공하지 못했거나 **실패 종목이 50% 초과**(`errors` 수 / 요청 종목 수 > 0.5)이면 `error`(종료 코드 1). 그 이하의 부분 실패는 `ok`이며 `errors`에 종목별로 기록된다.
 - `universe refresh`: NDX 조회가 실패했거나 섹터 ETF 소스가 **모두** 실패하면 `error`. 일부 섹터만 실패하면 `ok`이고 `errors`에 나열된다. 빈 결과(0건)는 실패로 처리되며 같은 날짜 스냅샷을 덮어쓰지 않는다.
 

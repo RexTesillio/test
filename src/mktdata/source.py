@@ -63,9 +63,12 @@ def normalize(raw: pd.DataFrame, interval: str) -> pd.DataFrame:
     return out.reset_index(drop=True)[BAR_COLUMNS]
 
 
-REQUEST_DELAY_S = 1.5       # pause before every Yahoo request
-REQUEST_JITTER_S = 0.5      # plus up to this much random extra, so calls aren't evenly spaced
-RATE_LIMIT_BACKOFF_S = (60, 120, 240)  # waits after "Too Many Requests" before giving up
+# Throttling is deliberately conservative: slower runs are fine, getting blocked is not.
+REQUEST_DELAY_S = 3.0       # pause before every Yahoo request
+REQUEST_JITTER_S = 2.0      # plus up to this much random extra, so calls aren't evenly spaced
+REST_EVERY_N = 100          # after this many requests...
+REST_S = 120                # ...take a longer break
+RATE_LIMIT_BACKOFF_S = (300, 600, 1200)  # waits after "Too Many Requests" before giving up
 
 
 class YFinanceSource:
@@ -75,6 +78,8 @@ class YFinanceSource:
         self._now = now
         self._sleep = sleep
         self._rng = rng
+        self._requests = 0
+        self._blocked = False  # set once backoff is exhausted; stop hitting Yahoo this run
         # yfinance otherwise swallows download errors and returns an empty frame,
         # which would be indistinguishable from "no data". (raise_errors= is deprecated.)
         # NOTE: this setting is process-global.
@@ -116,12 +121,22 @@ class YFinanceSource:
         return sorted(actions, key=lambda a: (a.date, a.kind))
 
     def _request(self, call):
-        """Throttle every Yahoo call; on rate limiting, back off and retry."""
+        """Throttle every Yahoo call; on rate limiting, back off and retry.
+
+        If Yahoo still refuses after the full backoff, every later request in this
+        run fails immediately instead of waiting the backoff again per symbol.
+        """
+        if self._blocked:
+            raise YFRateLimitError()
         for backoff in (*RATE_LIMIT_BACKOFF_S, None):
+            if self._requests and self._requests % REST_EVERY_N == 0:
+                self._sleep(REST_S)
             self._sleep(REQUEST_DELAY_S + REQUEST_JITTER_S * self._rng())
+            self._requests += 1
             try:
                 return call()
             except YFRateLimitError:
                 if backoff is None:
+                    self._blocked = True
                     raise
                 self._sleep(backoff)
