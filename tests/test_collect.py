@@ -183,3 +183,21 @@ def test_other_errors_do_not_touch_empty_streak(conn, exc):
     assert res.inactivated == []
     row = conn.execute("SELECT empty_streak, status FROM symbols").fetchone()
     assert row == (0, "active")
+
+
+def test_actions_recorded_only_after_daily_refetch_succeeds(conn):
+    _add(conn, "AAA")
+    for iv in ("1d", "1h", "5m"):
+        _seed(conn, "AAA", iv, D)
+    acts = {"AAA": [Action("2026-12-01", "split", 2.0)]}
+    bad = FakePriceSource(actions=acts, on_fetch=_raiser(RuntimeError("net down")))
+    r1 = _run(conn, bad, ["AAA"])
+    assert "AAA" in r1.errors and r1.new_actions == {}
+    assert conn.execute("SELECT COUNT(*) FROM corporate_actions").fetchone()[0] == 0
+
+    good = FakePriceSource(actions=acts, bars={("AAA", "1d"): _df([D])})
+    r2 = _run(conn, good, ["AAA"])
+    assert _starts(good, "AAA")["1d"] is None
+    assert r2.new_actions == acts
+    rec = conn.execute("SELECT recorded_at FROM corporate_actions").fetchone()[0]
+    assert rec == NOW

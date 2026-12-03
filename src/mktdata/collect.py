@@ -42,9 +42,12 @@ def _start(conn: sqlite3.Connection, symbol: str, interval: str, mode: str,
 
 def _collect_symbol(conn: sqlite3.Connection, source: PriceSource, symbol: str, mode: str,
                     run_id: int, now: int, inactive_after: int, result: CollectResult) -> None:
-    new = upsert_actions(conn, symbol, source.fetch_actions(symbol), now)
-    if new:
-        result.new_actions[symbol] = new
+    # Diff against stored actions without writing: actions are recorded only after the
+    # full 1d refetch is saved, so a failure leaves them "new" for the next run.
+    known = {(d, k) for d, k in conn.execute(
+        "SELECT date, kind FROM corporate_actions WHERE symbol=?", (symbol,))}
+    fetched = source.fetch_actions(symbol)
+    new = [a for a in fetched if (a.date, a.kind) not in known]
     inactive = False
     for interval in INTERVALS:
         if inactive:
@@ -60,6 +63,10 @@ def _collect_symbol(conn: sqlite3.Connection, source: PriceSource, symbol: str, 
         up: UpsertResult = upsert_bars(conn, symbol, interval, df, run_id, now)
         result.rows_inserted += up.inserted
         result.rows_revised += up.revised
+        if interval == "1d" and new:
+            recorded = upsert_actions(conn, symbol, fetched, now)
+            if recorded:
+                result.new_actions[symbol] = recorded
         if interval == "1d" and record_fetch_result(conn, symbol, df.empty, inactive_after):
             result.inactivated.append(symbol)
             inactive = True
@@ -74,7 +81,7 @@ def collect(conn: sqlite3.Connection, source: PriceSource, symbols: list[str], m
         try:
             _collect_symbol(conn, source, symbol, mode, run_id, now, inactive_after, result)
         except Exception as e:  # noqa: BLE001 - one symbol must not stop the run
-            result.errors[symbol] = str(e)
+            result.errors[symbol] = f"{type(e).__name__}: {e}"
         else:
             result.symbols_processed += 1
     return result
