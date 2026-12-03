@@ -183,3 +183,13 @@ def test_volume_ratio_rule(conn, daily_vol, flagged):
     issues = run_checks(conn, 1, date(2026, 11, 26), recent_sessions=1)
     assert [(i.kind, i.interval) for i in issues] == (
         [("interval_mismatch", "5m")] if flagged else [])
+
+
+def test_missing_day_window(conn):
+    _daily(conn, ["2026-09-01", "2026-11-24", "2026-11-25"])
+    full = run_checks(conn, 1, date(2026, 11, 26))
+    win = run_checks(conn, 2, date(2026, 11, 26), missing_day_sessions=10)
+    n = lambda iss: sum(i.kind == "missing_day" for i in iss)  # noqa: E731
+    assert n(full) > 30
+    assert 0 < n(win) <= 10 and n(win) < n(full)
+    assert all(i.ts >= _ts("2026-11-09") for i in win if i.kind == "missing_day")

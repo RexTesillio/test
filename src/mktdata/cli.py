@@ -30,6 +30,8 @@ DEFAULT_DB = "data/market.db"
 DEFAULT_CONFIG = "config/universe.toml"
 EXIT_CODES = {"ok": 0, "error": 1, "skipped_locked": 3}
 WARNING_STREAK = 3
+MAX_FAILED_FRACTION = 0.5  # R7: more than half the requested symbols failed -> error
+DAILY_MISSING_DAY_SESSIONS = 30  # R8: daily checks missing_day over the last 30 sessions
 
 
 def _iso(epoch: int) -> str:
@@ -72,7 +74,9 @@ def _work(command: str, args, conn, cfg, source: PriceSource | None,
                                today.isoformat(), int(now()))
         out["new_symbols"] = list(res["new_symbols"])
         out["errors"] = dict(res["errors"])
-        out["status"] = "ok"
+        failed_etfs = [e for e in cfg.sector_etfs if e in out["errors"]]
+        all_sectors_failed = bool(cfg.sector_etfs) and len(failed_etfs) == len(cfg.sector_etfs)
+        out["status"] = "error" if "NDX" in out["errors"] or all_sectors_failed else "ok"
         return
 
     if command in ("backfill", "update", "daily"):
@@ -86,10 +90,15 @@ def _work(command: str, args, conn, cfg, source: PriceSource | None,
         out["rows_revised"] = res.rows_revised
         out["errors"] = dict(res.errors)
         out["inactivated"] = list(res.inactivated)
-        out["status"] = "error" if symbols and res.symbols_processed == 0 else "ok"
+        failed = len(res.errors)
+        out["status"] = ("error" if symbols and (res.symbols_processed == 0
+                                                 or failed / len(symbols) > MAX_FAILED_FRACTION)
+                         else "ok")
 
     if command in ("validate", "daily"):
-        issues = run_checks(conn, run_id, today=today)
+        issues = run_checks(conn, run_id, today=today,
+                            missing_day_sessions=(DAILY_MISSING_DAY_SESSIONS
+                                                  if command == "daily" else None))
         out["quality_issues"] = len(issues)
         out["issues_by_kind"] = dict(Counter(i.kind for i in issues))
         out.setdefault("status", "ok")

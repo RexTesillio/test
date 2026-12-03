@@ -62,7 +62,10 @@ def _build_calendar(conn: sqlite3.Connection):
 
 
 def run_checks(conn: sqlite3.Connection, run_id: int, today: date, calendar=None,
-               recent_sessions: int = 5) -> list[Issue]:
+               recent_sessions: int = 5,
+               missing_day_sessions: int | None = None) -> list[Issue]:
+    """``missing_day_sessions``: only check missing_day over this many latest sessions
+    (None = full history)."""
     cal = calendar if calendar is not None else _build_calendar(conn)
     sched = cal.schedule
     today_ts = pd.Timestamp(today)
@@ -104,6 +107,8 @@ def run_checks(conn: sqlite3.Connection, run_id: int, today: date, calendar=None
         if daily:
             first = min(daily)
             lo = int(np.searchsorted(session_ts, first, side="left"))
+            if missing_day_sessions is not None:
+                lo = max(lo, len(sessions) - missing_day_sessions)
             # last completed session is reported as `stale`; don't double-report it
             expected_days = session_ts[lo:-1]
             have = np.fromiter(daily, dtype="int64", count=len(daily))

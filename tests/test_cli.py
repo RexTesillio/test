@@ -183,7 +183,7 @@ def test_unwritable_db_still_emits_json(paths, capsys, tmp_path):
 def test_universe_options_before_subcommand_respected(paths, capsys):
     db, cfg = paths
     rc = cli.main(["universe", "--db", str(db), "--config", str(cfg), "refresh"],
-                  holdings=FakeHoldingsSource(ndx=["AAPL"]), now=lambda: float(NOW))
+                  holdings=FakeHoldingsSource(ndx=["AAPL"], etfs={"XLK": [("MSFT", 0.5)]}), now=lambda: float(NOW))
     js = json.loads(capsys.readouterr().out.strip())
     assert rc == 0 and db.exists() and "AAPL" in js["new_symbols"]
 
@@ -206,3 +206,51 @@ def test_library_prints_do_not_corrupt_stdout(paths, capsys):
     src = FakePriceSource(on_fetch=lambda s, i: print("noise from library"))
     rc, js = run(paths, capsys, "backfill", "--symbols", "SPY", source=src)
     assert rc == 0 and js["status"] == "ok"
+
+
+def test_universe_refresh_ndx_failure_is_error(paths, capsys):
+    holdings = FakeHoldingsSource(ndx=["AAPL"], etfs={"XLK": [("MSFT", 0.5)]}, fail={"NDX"})
+    rc, js = run(paths, capsys, "universe", "refresh", holdings=holdings)
+    assert rc == 1 and js["status"] == "error" and "NDX" in js["errors"]
+
+
+def test_universe_refresh_all_sectors_failed_is_error(paths, capsys):
+    holdings = FakeHoldingsSource(ndx=["AAPL"], etfs={}, fail={"XLK"})
+    rc, js = run(paths, capsys, "universe", "refresh", holdings=holdings)
+    assert rc == 1 and js["status"] == "error" and list(js["errors"]) == ["XLK"]
+
+
+def test_universe_refresh_partial_sector_failure_is_ok(paths, capsys):
+    db, cfg = paths
+    cfg.write_text(cfg.read_text().replace('["XLK"]', '["XLK", "XLE"]'))
+    holdings = FakeHoldingsSource(ndx=["AAPL"], etfs={"XLK": [("MSFT", 0.5)]}, fail={"XLE"})
+    rc, js = run(paths, capsys, "universe", "refresh", holdings=holdings)
+    assert rc == 0 and js["status"] == "ok" and list(js["errors"]) == ["XLE"]
+
+
+def test_more_than_half_symbols_failed_is_error(paths, capsys):
+    _seed_universe(paths, capsys)  # 5 symbols
+    rc, js = run(paths, capsys, "daily", source=FakePriceSource(fail={"AAPL", "MSFT", "SPY"}))
+    assert rc == 1 and js["status"] == "error" and js["symbols_processed"] == 2
+
+
+def test_exactly_half_symbols_failed_is_ok(paths, capsys):
+    _seed_universe(paths, capsys)
+    rc, js = run(paths, capsys, "update", "--symbols", "AAPL,MSFT",
+                 source=FakePriceSource(fail={"AAPL"}))
+    assert rc == 0 and js["status"] == "ok"
+
+
+def test_daily_limits_missing_day_window_validate_does_not(paths, capsys, monkeypatch):
+    seen = []
+    real = cli.run_checks
+
+    def spy(*a, **kw):
+        seen.append(kw.get("missing_day_sessions", "unset"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(cli, "run_checks", spy)
+    _seed_universe(paths, capsys)
+    run(paths, capsys, "daily", source=FakePriceSource())
+    run(paths, capsys, "validate")
+    assert seen == [30, None]
