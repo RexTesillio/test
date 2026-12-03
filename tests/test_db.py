@@ -35,9 +35,34 @@ def test_readonly_cannot_write(tmp_path):
     p = tmp_path / "m.db"
     connect_writer(p).close()
     ro = connect_readonly(p)
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
         ro.execute("INSERT INTO symbols(symbol, kind, first_seen) VALUES ('A','stock','2020-01-01')")
     ro.close()
+
+
+def test_readonly_path_with_special_characters(tmp_path):
+    d = tmp_path / "my data #1 100%?x"
+    p = d / "m.db"
+    connect_writer(p).close()
+    ro = connect_readonly(p)
+    assert ro.execute("SELECT COUNT(*) FROM symbols").fetchone()[0] == 0
+    ro.close()
+
+
+def test_writer_raises_if_wal_not_enabled(tmp_path, monkeypatch):
+    class Conn:
+        def execute(self, sql):
+            class R:
+                def fetchone(self):
+                    return ("delete",)
+            return R()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("mktdata.db.sqlite3.connect", lambda *a, **k: Conn())
+    with pytest.raises(RuntimeError, match="WAL"):
+        connect_writer(tmp_path / "x.db")
 
 
 def test_readonly_missing_file_raises(tmp_path):
