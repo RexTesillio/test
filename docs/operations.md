@@ -64,4 +64,4 @@ DB는 WAL 모드이므로 `cp`로 `.db` 파일만 복사하면 `-wal`에 남은 
 
 ## 5. 대시보드/분석 코드
 
-읽기 전용으로만 접근한다: `mktdata.db.connect_readonly`와 `read_bars`만 사용. 쓰기 연결(`connect_writer`)은 수집기 전용이다.
+읽기 전용으로만 접근한다: `mktdata.db.connect_readonly`와 `mktdata.reader.read_bars`만 사용. 쓰기 연결(`connect_writer`)은 수집기 전용이다.
