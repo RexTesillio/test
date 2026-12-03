@@ -5,9 +5,11 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sys
 import time
 from collections import Counter
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -36,9 +38,12 @@ def _iso(epoch: int) -> str:
 
 def _build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--db", default=None, help="SQLite path (env MKTDATA_DB wins)")
-    common.add_argument("--config", default=DEFAULT_CONFIG)
+    # SUPPRESS: an option given at one parser level must not be overwritten by another level's default.
+    common.add_argument("--db", default=argparse.SUPPRESS,
+                        help="SQLite path (env MKTDATA_DB wins)")
+    common.add_argument("--config", default=argparse.SUPPRESS)
     p = argparse.ArgumentParser(prog="mktdata")
+    p.set_defaults(db=None, config=DEFAULT_CONFIG)
     sub = p.add_subparsers(dest="command", required=True)
     uni = sub.add_parser("universe", parents=[common])
     uni_sub = uni.add_subparsers(dest="action", required=True)
@@ -90,6 +95,10 @@ def _work(command: str, args, conn, cfg, source: PriceSource | None,
         out.setdefault("status", "ok")
 
 
+def _on_sigterm(signum, frame):  # noqa: ARG001
+    raise SystemExit(128 + signum)
+
+
 def main(argv: list[str] | None = None, *, source: PriceSource | None = None,
          holdings: HoldingsSource | None = None,
          now: Callable[[], float] = time.time) -> int:
@@ -97,9 +106,11 @@ def main(argv: list[str] | None = None, *, source: PriceSource | None = None,
                         format="%(asctime)s %(levelname)s %(message)s")
     args = _build_parser().parse_args(argv)
     command = f"{args.command} {args.action}" if args.command == "universe" else args.command
-    db_path = Path(os.environ.get("MKTDATA_DB") or args.db or DEFAULT_DB)
-    cfg = load_universe_config(Path(args.config))
-    conn = connect_writer(db_path)
+    real_stdout = sys.stdout
+    try:
+        old_handler = signal.signal(signal.SIGTERM, _on_sigterm)
+    except ValueError:  # not the main thread
+        old_handler = None
 
     started = int(now())
     out: dict = {
@@ -109,34 +120,63 @@ def main(argv: list[str] | None = None, *, source: PriceSource | None = None,
     }
     status = "error"
     error: str | None = None
+    fatal: BaseException | None = None
+    run_id: int | None = None
+    finished_row = False
+    streak = 0
+    conn = None
     try:
-        try:
-            with single_instance(Path(str(db_path) + ".lock")):
+        with redirect_stdout(sys.stderr):  # library prints must not corrupt the JSON line
+            db_path = Path(os.environ.get("MKTDATA_DB") or args.db or DEFAULT_DB)
+            cfg = load_universe_config(Path(args.config))
+            conn = connect_writer(db_path)
+            try:
+                with single_instance(Path(str(db_path) + ".lock")):
+                    run_id = start_run(conn, command, started)
+                    try:
+                        _work(command, args, conn, cfg, source, holdings, now, run_id, out)
+                        status = out.pop("status", "ok")
+                    except Exception as e:  # noqa: BLE001 - recorded, then reported as error
+                        log.exception("%s failed", command)
+                        status, error = "error", f"{type(e).__name__}: {e}"
+                    finish_run(conn, run_id, status, int(now()),
+                               symbols_processed=out["symbols_processed"],
+                               rows_inserted=out["rows_inserted"],
+                               rows_revised=out["rows_revised"],
+                               issues=out["quality_issues"], error=error)
+                    finished_row = True
+            except AlreadyRunning:
+                log.error("another %s is running (lock held)", command)
+                status = "skipped_locked"
                 run_id = start_run(conn, command, started)
-                try:
-                    _work(command, args, conn, cfg, source, holdings, now, run_id, out)
-                    status = out.pop("status", "ok")
-                except Exception as e:  # noqa: BLE001 - recorded, then reported as error
-                    log.exception("%s failed", command)
-                    status, error = "error", f"{type(e).__name__}: {e}"
-                finish_run(conn, run_id, status, int(now()),
-                           symbols_processed=out["symbols_processed"],
-                           rows_inserted=out["rows_inserted"],
-                           rows_revised=out["rows_revised"],
-                           issues=out["quality_issues"], error=error)
-        except AlreadyRunning:
-            log.error("another %s is running (lock held)", command)
-            status = "skipped_locked"
-            run_id = start_run(conn, command, started)
-            finish_run(conn, run_id, status, int(now()))
-        out.pop("status", None)
-        if error is not None:
-            out["errors"] = {**out["errors"], "_run": error}
-        finished = int(now())
-        streak = failure_streak_days(conn, command)
+                finish_run(conn, run_id, status, int(now()))
+                finished_row = True
+            streak = failure_streak_days(conn, command)
+    except BaseException as e:  # noqa: BLE001 - every outcome must still emit one JSON line
+        fatal = e
+        log.error("%s aborted: %s: %s", command, type(e).__name__, e)
+        status, error = "error", f"{type(e).__name__}: {e}"
+        if conn is not None:
+            try:
+                if run_id is not None and not finished_row:
+                    finish_run(conn, run_id, status, int(now()),
+                               symbols_processed=out["symbols_processed"],
+                               rows_inserted=out["rows_inserted"],
+                               rows_revised=out["rows_revised"],
+                               issues=out["quality_issues"], error=error)
+                streak = failure_streak_days(conn, command)
+            except Exception:  # noqa: BLE001
+                log.exception("could not record failure")
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
+        if old_handler is not None:
+            signal.signal(signal.SIGTERM, old_handler)
 
+    out.pop("status", None)
+    if error is not None:
+        out["errors"] = {**out["errors"], "_run": error}
+    finished = int(now())
     summary = {
         "command": command, "status": status, "run_id": run_id,
         "started_at": _iso(started), "finished_at": _iso(finished),
@@ -147,5 +187,7 @@ def main(argv: list[str] | None = None, *, source: PriceSource | None = None,
         "inactivated": out["inactivated"], "new_symbols": out["new_symbols"],
         "failure_streak_days": streak, "warning": streak >= WARNING_STREAK,
     }
-    print(json.dumps(summary, ensure_ascii=False), flush=True)
+    print(json.dumps(summary, ensure_ascii=False), file=real_stdout, flush=True)
+    if fatal is not None and not isinstance(fatal, Exception):
+        raise fatal
     return EXIT_CODES[status]

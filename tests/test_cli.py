@@ -117,6 +117,7 @@ def test_crash_records_error_and_releases_lock(paths, capsys, monkeypatch):
     conn = sqlite3.connect(paths[0])
     row = conn.execute("SELECT status, error FROM runs WHERE command='daily'").fetchone()
     assert row[0] == "error" and "kaboom" in row[1]
+    assert js["errors"]["_run"] == "RuntimeError: kaboom"
     monkeypatch.undo()
     rc, js = run(paths, capsys, "daily", source=FakePriceSource())
     assert rc == 0
@@ -155,3 +156,53 @@ def test_db_env_var_respected(paths, capsys, monkeypatch, tmp_path):
     monkeypatch.setenv("MKTDATA_DB", str(env_db))
     rc, _ = run(paths, capsys, "update", source=FakePriceSource())
     assert rc == 0 and env_db.exists() and not paths[0].exists()
+
+
+def _assert_error_summary(rc, js):
+    assert rc == 1 and js["status"] == "error" and set(js) == KEYS
+    assert js["errors"]["_run"]
+    assert js["warning"] is False and js["issues_by_kind"] == {}
+
+
+def test_missing_config_still_emits_json(paths, capsys):
+    db, _ = paths
+    rc = cli.main(["update", "--db", str(db), "--config", str(db.parent / "nope.toml")],
+                  source=FakePriceSource(), now=lambda: float(NOW))
+    js = json.loads(capsys.readouterr().out.strip())
+    _assert_error_summary(rc, js)
+    assert js["errors"]["_run"].startswith("FileNotFoundError")
+
+
+def test_unwritable_db_still_emits_json(paths, capsys, tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    rc, js = run((blocker / "sub" / "m.db", paths[1]), capsys, "update", source=FakePriceSource())
+    _assert_error_summary(rc, js)
+
+
+def test_universe_options_before_subcommand_respected(paths, capsys):
+    db, cfg = paths
+    rc = cli.main(["universe", "--db", str(db), "--config", str(cfg), "refresh"],
+                  holdings=FakeHoldingsSource(ndx=["AAPL"]), now=lambda: float(NOW))
+    js = json.loads(capsys.readouterr().out.strip())
+    assert rc == 0 and db.exists() and "AAPL" in js["new_symbols"]
+
+
+def test_keyboard_interrupt_marks_run_and_emits_json(paths, capsys, monkeypatch):
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("mktdata.cli.collect", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["update", "--db", str(paths[0]), "--config", str(paths[1])],
+                 source=FakePriceSource(), now=lambda: float(NOW))
+    js = json.loads(capsys.readouterr().out.strip())
+    assert js["status"] == "error" and "KeyboardInterrupt" in js["errors"]["_run"]
+    row = sqlite3.connect(paths[0]).execute("SELECT status FROM runs").fetchone()
+    assert row == ("error",)
+
+
+def test_library_prints_do_not_corrupt_stdout(paths, capsys):
+    src = FakePriceSource(on_fetch=lambda s, i: print("noise from library"))
+    rc, js = run(paths, capsys, "backfill", "--symbols", "SPY", source=src)
+    assert rc == 0 and js["status"] == "ok"
