@@ -23,7 +23,7 @@
     },
     {
       "parameters": {
-        "command": "cd /Users/YOUR_USER/mktdata && uv run mktdata daily"
+        "command": "export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd /Users/YOUR_USER/mktdata && uv run mktdata daily; echo \"EXIT=$?\" >&2; true"
       },
       "id": "mktdata-daily-exec",
       "name": "Run mktdata",
@@ -37,7 +37,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Execute Command 출력(성공/에러 모두)을 텔레그램 메시지로 변환\nconst j = $input.first().json;\nconst stdout = String(j.stdout ?? '').trim();\nconst stderr = String(j.stderr ?? j.error ?? '').trim();\nlet s = null;\nconst lines = stdout.split('\\n').map(l => l.trim()).filter(Boolean);\nfor (const line of lines.reverse()) {\n  try { const o = JSON.parse(line); if (o && typeof o === 'object' && o.command) { s = o; break; } } catch (e) {}\n}\nlet text;\nif (s) {\n  const icon = s.status === 'ok' ? '✅ ok' : (s.status === 'skipped_locked' ? '⏭ skipped' : '❌ error');\n  const errs = Object.keys(s.errors || {});\n  text = [\n    `[mktdata] ${s.command} ${icon}`,\n    `종목 ${s.symbols_processed} · 새 행 ${s.rows_inserted} · 수정 ${s.rows_revised}`,\n    `품질 이슈 ${s.quality_issues} (${JSON.stringify(s.issues_by_kind || {})})`,\n    `오류 종목 ${errs.length ? errs.join(', ') : '-'}`,\n    `소요 ${s.duration_s}s`,\n  ].join('\\n');\n  if (s.warning) text += `\\n⚠️ 연속 실패 ${s.failure_streak_days}일 — 5분봉 60일 한계 주의`;\n} else {\n  const tail = stderr.split('\\n').slice(-20).join('\\n');\n  text = `[mktdata] daily ❌ error\\nJSON 요약 없음 (exit ${j.exitCode ?? '?'})\\n${tail}`;\n}\nreturn [{ json: { text } }];\n"
+        "jsCode": "// Execute Command 출력(성공/에러 모두)을 텔레그램 메시지로 변환\nconst j = $input.first().json;\nconst stdout = String(j.stdout ?? '').trim();\nconst stderrRaw = String(j.stderr ?? '');\nconst errText = typeof j.error === 'string' ? j.error : (j.error ? JSON.stringify(j.error) : '');\nconst em = stderrRaw.match(/^EXIT=(\\d+)\\s*$/m);\nconst exitCode = em ? em[1] : (j.exitCode ?? '?');\nconst stderr = (stderrRaw.replace(/^EXIT=\\d+\\s*$/mg, '') + (errText ? '\\n' + errText : '')).trim();\nlet s = null;\nconst lines = (stdout + '\\n' + errText).split('\\n').map(l => l.trim()).filter(Boolean);\nfor (const line of lines.reverse()) {\n  const k = line.indexOf('{');\n  if (k < 0) continue;\n  try { const o = JSON.parse(line.slice(k)); if (o && typeof o === 'object' && o.command) { s = o; break; } } catch (e) {}\n}\nlet text;\nif (s) {\n  const icon = s.status === 'ok' ? '✅ ok' : (s.status === 'skipped_locked' ? '⏭ skipped' : '❌ error');\n  const errs = Object.keys(s.errors || {});\n  text = [\n    `[mktdata] ${s.command} ${icon}`,\n    `종목 ${s.symbols_processed} · 새 행 ${s.rows_inserted} · 수정 ${s.rows_revised}`,\n    `품질 이슈 ${s.quality_issues} (${JSON.stringify(s.issues_by_kind || {})})`,\n    `오류 종목 ${errs.length ? errs.join(', ') : '-'}`,\n    `소요 ${s.duration_s}s`,\n  ].join('\\n');\n  if (s.warning) text += `\\n⚠️ 연속 실패 ${s.failure_streak_days}일 — 5분봉 60일 한계 주의`;\n} else {\n  const tail = stderr.split('\\n').slice(-20).join('\\n');\n  text = `[mktdata] daily ❌ error\\nJSON 요약 없음 (exit ${exitCode})\\n${tail}`;\n}\nconst esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nreturn [{ json: { text: esc(text) } }];\n"
       },
       "id": "mktdata-daily-code",
       "name": "Format message",
@@ -52,7 +52,10 @@
       "parameters": {
         "chatId": "YOUR_CHAT_ID",
         "text": "={{ $json.text }}",
-        "additionalFields": {}
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
       },
       "id": "mktdata-daily-tg",
       "name": "Telegram",
