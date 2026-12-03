@@ -1,6 +1,7 @@
 """Price source Protocol, yfinance normalization, and the yfinance adapter."""
 from __future__ import annotations
 
+import random
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -8,7 +9,7 @@ from typing import Callable, Protocol
 
 import pandas as pd
 import yfinance as yf
-from yfinance.exceptions import YFPricesMissingError
+from yfinance.exceptions import YFPricesMissingError, YFRateLimitError
 
 INTERVALS = ("1d", "1h", "5m")
 MAX_LOOKBACK_DAYS = {"1h": 729, "5m": 59}
@@ -62,11 +63,18 @@ def normalize(raw: pd.DataFrame, interval: str) -> pd.DataFrame:
     return out.reset_index(drop=True)[BAR_COLUMNS]
 
 
+REQUEST_DELAY_S = 1.5       # pause before every Yahoo request
+REQUEST_JITTER_S = 0.5      # plus up to this much random extra, so calls aren't evenly spaced
+RATE_LIMIT_BACKOFF_S = (60, 120, 240)  # waits after "Too Many Requests" before giving up
+
+
 class YFinanceSource:
     def __init__(self, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep,
+                 rng: Callable[[], float] = random.random):
         self._now = now
         self._sleep = sleep
+        self._rng = rng
         # yfinance otherwise swallows download errors and returns an empty frame,
         # which would be indistinguishable from "no data". (raise_errors= is deprecated.)
         # NOTE: this setting is process-global.
@@ -87,9 +95,8 @@ class YFinanceSource:
                 start = start.replace(tzinfo=timezone.utc)
             earliest = self._now() - timedelta(days=MAX_LOOKBACK_DAYS[interval])
             kwargs["start"] = earliest if start is None or start < earliest else start
-        self._sleep(0.5)
         try:
-            raw = yf.Ticker(symbol).history(**kwargs)
+            raw = self._request(lambda: yf.Ticker(symbol).history(**kwargs))
         except YFPricesMissingError:
             # Genuine "no data" (no new bars, delisted, start after end): empty frame.
             return _empty()
@@ -97,11 +104,24 @@ class YFinanceSource:
 
     def fetch_actions(self, symbol: str) -> list[Action]:
         ticker = yf.Ticker(symbol)
-        self._sleep(0.5)
+        # splits/dividends share one cached download; fetch it under the throttle.
+        splits = self._request(lambda: ticker.splits)
+        dividends = ticker.dividends
         actions: list[Action] = []
-        for kind, series in (("split", ticker.splits), ("dividend", ticker.dividends)):
+        for kind, series in (("split", splits), ("dividend", dividends)):
             for ts, value in series.items():
                 if value == 0 or pd.isna(value):
                     continue
                 actions.append(Action(pd.Timestamp(ts).strftime("%Y-%m-%d"), kind, float(value)))
         return sorted(actions, key=lambda a: (a.date, a.kind))
+
+    def _request(self, call):
+        """Throttle every Yahoo call; on rate limiting, back off and retry."""
+        for backoff in (*RATE_LIMIT_BACKOFF_S, None):
+            self._sleep(REQUEST_DELAY_S + REQUEST_JITTER_S * self._rng())
+            try:
+                return call()
+            except YFRateLimitError:
+                if backoff is None:
+                    raise
+                self._sleep(backoff)

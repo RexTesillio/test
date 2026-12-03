@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import pytest
 
+from yfinance.exceptions import YFRateLimitError
+
 from mktdata.source import BAR_COLUMNS, YFinanceSource, normalize
 
 
@@ -71,12 +73,54 @@ def test_fetch_bars_clips_intraday_start_and_sleeps(monkeypatch):
     monkeypatch.setattr(source.yf, "Ticker", lambda s: ticker)
     now = datetime(2026, 6, 1, tzinfo=timezone.utc)
     sleeps = []
-    src = YFinanceSource(now=lambda: now, sleep=sleeps.append)
+    src = YFinanceSource(now=lambda: now, sleep=sleeps.append, rng=lambda: 0.0)
     out = src.fetch_bars("SPY", "5m", start=now - timedelta(days=400))
     assert out.empty and list(out.columns) == BAR_COLUMNS
     assert ticker.kwargs["start"] == now - timedelta(days=59)
     assert ticker.kwargs["auto_adjust"] is False and ticker.kwargs["prepost"] is False
-    assert sleeps == [0.5]
+    assert sleeps == [1.5]  # delay 1.5 + jitter 0 (rng returns 0)
+
+
+def test_request_delay_adds_jitter(monkeypatch):
+    import mktdata.source as source
+    monkeypatch.setattr(source.yf, "Ticker", lambda s: FakeTicker())
+    sleeps = []
+    src = YFinanceSource(sleep=sleeps.append, rng=lambda: 0.5)
+    src.fetch_bars("SPY", "1d", start=None)
+    assert sleeps == [1.5 + 0.5 * 0.5]
+
+
+class RateLimitedTicker(FakeTicker):
+    def __init__(self, fails):
+        super().__init__()
+        self.fails = fails
+
+    def history(self, **kwargs):
+        if self.fails > 0:
+            self.fails -= 1
+            raise YFRateLimitError()
+        return super().history(**kwargs)
+
+
+def test_rate_limit_backs_off_then_succeeds(monkeypatch):
+    import mktdata.source as source
+    ticker = RateLimitedTicker(fails=2)
+    monkeypatch.setattr(source.yf, "Ticker", lambda s: ticker)
+    sleeps = []
+    src = YFinanceSource(sleep=sleeps.append, rng=lambda: 0.0)
+    out = src.fetch_bars("SPY", "1d", start=None)
+    assert out.empty
+    assert sleeps == [1.5, 60, 1.5, 120, 1.5]
+
+
+def test_rate_limit_gives_up_after_retries(monkeypatch):
+    import mktdata.source as source
+    monkeypatch.setattr(source.yf, "Ticker", lambda s: RateLimitedTicker(fails=99))
+    sleeps = []
+    src = YFinanceSource(sleep=sleeps.append, rng=lambda: 0.0)
+    with pytest.raises(YFRateLimitError):
+        src.fetch_bars("SPY", "1d", start=None)
+    assert [s for s in sleeps if s >= 60] == [60, 120, 240]
 
 
 @pytest.mark.network
