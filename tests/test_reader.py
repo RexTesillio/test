@@ -94,3 +94,27 @@ def test_dividends_ignored(conn):
     upsert_bars(conn, "AAA", "1d", _bars([SPLIT_TS - DAY]), 1, T1)
     upsert_actions(conn, "AAA", [Action(SPLIT_DATE, "dividend", 0.5)], T2)
     assert read_bars(conn, "AAA", "1d").loc[0, "close"] == 400.0
+
+
+def test_all_null_adj_close_is_float_nan(conn):
+    upsert_bars(conn, "AAA", "5m", _bars([SPLIT_TS - 300, SPLIT_TS - 600]), 1, T1)
+    for adjust in (True, False):
+        out = read_bars(conn, "AAA", "5m", adjust_splits=adjust)
+        assert out["adj_close"].dtype.kind == "f"
+        assert out["adj_close"].isna().all()
+
+
+def test_bar_fetched_at_equal_to_recorded_at_not_adjusted(conn):
+    upsert_bars(conn, "AAA", "5m", _bars([SPLIT_TS - 300], close=100.0, volume=4000), 1, T2)
+    _split(conn, recorded_at=T2)
+    out = read_bars(conn, "AAA", "5m")
+    assert out.loc[0, "close"] == 100.0 and out.loc[0, "volume"] == 4000
+
+
+@pytest.mark.parametrize("value", [None, float("nan"), 0.0, -2.0])
+def test_unusable_split_values_ignored(conn, value):
+    upsert_bars(conn, "AAA", "5m", _bars([SPLIT_TS - 300]), 1, T1)
+    conn.execute("INSERT INTO corporate_actions VALUES (?,?,?,?,?)",
+                 ("AAA", SPLIT_DATE, "split", value, T2))
+    out = read_bars(conn, "AAA", "5m")
+    assert out.loc[0, "close"] == 400.0 and out.loc[0, "volume"] == 1000

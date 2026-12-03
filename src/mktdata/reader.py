@@ -39,6 +39,8 @@ def read_bars(conn: sqlite3.Connection, symbol: str, interval: str,
     if df.empty:
         return pd.DataFrame(columns=BAR_COLUMNS)
 
+    df["adj_close"] = df["adj_close"].astype("float64")  # all-NULL -> NaN, not None
+
     if adjust_splits:
         splits = conn.execute(
             "SELECT date, value, recorded_at FROM corporate_actions "
@@ -47,6 +49,8 @@ def read_bars(conn: sqlite3.Connection, symbol: str, interval: str,
         ts = df["ts"].to_numpy()
         fetched = df["fetched_at"].to_numpy()
         for date, value, recorded_at in splits:
+            if value is None or not value > 0:  # NULL/NaN/<=0: not a usable split
+                continue
             factor = np.where((ts < _split_epoch(date)) & (fetched < recorded_at),
                               factor * value, factor)
         if (factor != 1.0).any():
