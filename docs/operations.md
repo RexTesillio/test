@@ -17,6 +17,15 @@ CLI는 stdout에 JSON 요약 한 줄만 출력하고 로그는 stderr로 보낸�
 종료 코드: `0` ok / `1` error / `3` skipped_locked(다른 실행이 락 보유).
 요약 키: `command, status, run_id, started_at, finished_at, duration_s, symbols_processed, rows_inserted, rows_revised, quality_issues, issues_by_kind, errors, inactivated, new_symbols, failure_streak_days, warning`.
 
+### status 규칙
+- `backfill`/`update`/`daily`: 요청 종목 중 하나도 성공하지 못했거나 **실패 종목이 50% 초과**(`errors` 수 / 요청 종목 수 > 0.5)이면 `error`(종료 코드 1). 그 이하의 부분 실패는 `ok`이며 `errors`에 종목별로 기록된다.
+- `universe refresh`: NDX 조회가 실패했거나 섹터 ETF 소스가 **모두** 실패하면 `error`. 일부 섹터만 실패하면 `ok`이고 `errors`에 나열된다. 빈 결과(0건)는 실패로 처리되며 같은 날짜 스냅샷을 덮어쓰지 않는다.
+
+### 데이터 품질 점검 범위
+- 점검 대상은 **실행일(UTC) 이전**에 마감된 세션뿐이다. 07:10 KST(= 직전 UTC 22:10) 실행에서는 방금 마감된 세션이 제외된다. 해당 세션은 다음 실행에서 점검된다.
+- `daily`의 `missing_day` 점검은 **최근 30개 세션**만 본다. 전체 이력 감사는 `uv run mktdata validate`(전체 이력)를 직접 실행한다.
+- 거래량 불일치(`interval_mismatch`)는 분/시간봉 합계 ÷ 일봉 거래량 비율이 0.5 미만 또는 1.10 초과일 때만 표시한다(분봉은 시초/종가 단일가 거래가 빠져 합계가 낮은 것이 정상). 고가/저가는 0.5% 허용 오차.
+
 > 주의: 설정/DB 경로 오류 같은 초기화 실패는 `run_id`가 `null`이고 실행이 기록되지 않는다.
 > 따라서 `failure_streak_days`에 반영되지 않는다(연속 실패 경고가 안 뜰 수 있음). 이 경우 텔레그램 메시지의 오류 내용을 직접 확인할 것.
 
