@@ -8,6 +8,7 @@ from typing import Callable, Protocol
 
 import pandas as pd
 import yfinance as yf
+from yfinance.exceptions import YFPricesMissingError
 
 INTERVALS = ("1d", "1h", "5m")
 MAX_LOOKBACK_DAYS = {"1h": 729, "5m": 59}
@@ -68,6 +69,7 @@ class YFinanceSource:
         self._sleep = sleep
         # yfinance otherwise swallows download errors and returns an empty frame,
         # which would be indistinguishable from "no data". (raise_errors= is deprecated.)
+        # NOTE: this setting is process-global.
         yf.config.debug.hide_exceptions = False
 
     def fetch_bars(self, symbol: str, interval: str, start: datetime | None) -> pd.DataFrame:
@@ -86,7 +88,12 @@ class YFinanceSource:
             earliest = self._now() - timedelta(days=MAX_LOOKBACK_DAYS[interval])
             kwargs["start"] = earliest if start is None or start < earliest else start
         self._sleep(0.5)
-        return normalize(yf.Ticker(symbol).history(**kwargs), interval)
+        try:
+            raw = yf.Ticker(symbol).history(**kwargs)
+        except YFPricesMissingError:
+            # Genuine "no data" (no new bars, delisted, start after end): empty frame.
+            return _empty()
+        return normalize(raw, interval)
 
     def fetch_actions(self, symbol: str) -> list[Action]:
         ticker = yf.Ticker(symbol)

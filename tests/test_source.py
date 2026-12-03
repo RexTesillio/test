@@ -93,7 +93,7 @@ def test_normalize_dedups_ts_keeping_last():
     assert out["open"].iloc[0] == 11.0  # second of the duplicate pair
 
 
-def test_fetch_bars_accepts_naive_start_and_raises_on_errors(monkeypatch):
+def test_fetch_bars_accepts_naive_start(monkeypatch):
     import mktdata.source as source
     ticker = FakeTicker()
     monkeypatch.setattr(source.yf, "Ticker", lambda s: ticker)
@@ -101,7 +101,6 @@ def test_fetch_bars_accepts_naive_start_and_raises_on_errors(monkeypatch):
     src = YFinanceSource(now=lambda: now, sleep=lambda s: None)
     src.fetch_bars("SPY", "1h", start=datetime(2026, 5, 30))  # naive: no TypeError
     assert ticker.kwargs["start"] == datetime(2026, 5, 30, tzinfo=timezone.utc)
-    assert source.yf.config.debug.hide_exceptions is False
 
 
 def test_fetch_actions_maps_splits_and_dividends(monkeypatch):
@@ -117,3 +116,27 @@ def test_fetch_actions_maps_splits_and_dividends(monkeypatch):
     monkeypatch.setattr(source.yf, "Ticker", lambda s: T())
     out = YFinanceSource(sleep=lambda s: None).fetch_actions("SPY")
     assert out == [Action("2026-01-05", "split", 2.0), Action("2026-01-20", "dividend", 0.5)]
+
+
+def _source_raising(monkeypatch, exc):
+    import mktdata.source as source
+
+    class T:
+        def history(self, **kwargs):
+            raise exc
+
+    monkeypatch.setattr(source.yf, "Ticker", lambda s: T())
+    return YFinanceSource(sleep=lambda s: None)
+
+
+def test_fetch_bars_prices_missing_returns_empty(monkeypatch):
+    from yfinance.exceptions import YFPricesMissingError
+    src = _source_raising(monkeypatch, YFPricesMissingError("SPY", "no price data found"))
+    out = src.fetch_bars("SPY", "1d", start=None)
+    assert out.empty and list(out.columns) == BAR_COLUMNS
+
+
+def test_fetch_bars_other_errors_propagate(monkeypatch):
+    src = _source_raising(monkeypatch, RuntimeError("boom"))
+    with pytest.raises(RuntimeError):
+        src.fetch_bars("SPY", "1d", start=None)
