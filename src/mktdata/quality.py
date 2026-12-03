@@ -15,7 +15,9 @@ from mktdata.universe import target_symbols
 
 CALENDAR_MIN_START = pd.Timestamp("1990-01-02")  # clamp: no checks before this
 PRICE_REL_TOL = 0.005
-VOLUME_REL_TOL = 0.15
+# Intraday feeds omit auction prints, so intraday_sum / daily_volume is normally < 1.
+VOLUME_RATIO_MIN = 0.5
+VOLUME_RATIO_MAX = 1.10
 INTRADAY_MINUTES = {"5m": 5, "1h": 60}
 DAY = 86400
 
@@ -152,8 +154,9 @@ def run_checks(conn: sqlite3.Connection, run_id: int, today: date, calendar=None
                     if pd.notna(a) and pd.notna(b) and abs(a - b) > PRICE_REL_TOL * abs(b):
                         problems.append(f"{col} {a:g} vs 1d {b:g}")
                 va, vb = grp["volume"].sum(), drow["volume"]
-                if pd.notna(vb) and vb > 0 and abs(va - vb) > VOLUME_REL_TOL * vb:
-                    problems.append(f"volume {va:g} vs 1d {vb:g}")
+                if pd.notna(vb) and vb > 0 and not (
+                        VOLUME_RATIO_MIN <= va / vb <= VOLUME_RATIO_MAX):
+                    problems.append(f"volume {va:g} vs 1d {vb:g} (ratio {va / vb:.2f})")
                 if problems:
                     issues.append(Issue(symbol, interval, "interval_mismatch",
                                         f"session {_fmt(int(sts))[:10]}: " + "; ".join(problems),

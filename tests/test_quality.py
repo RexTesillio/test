@@ -169,3 +169,17 @@ def test_interval_mismatch_1h(conn):
     assert [(i.kind, i.interval) for i in issues] == [("interval_mismatch", "1h")]
     _intraday(conn, "1h", "2026-11-25 14:30", 60, 7, price=100.0, volume=10)
     assert run_checks(conn, 2, date(2026, 11, 26), recent_sessions=1) == []
+
+
+@pytest.mark.parametrize("daily_vol,flagged", [
+    (975, False),    # ratio 0.8: missing auction prints are normal
+    (1950, True),    # ratio 0.4
+    (650, True),     # ratio 1.2
+    (710, False),    # ratio 1.0986, just inside the upper bound
+])
+def test_volume_ratio_rule(conn, daily_vol, flagged):
+    _daily(conn, ["2026-11-25"], price=100.0, volume=int(round(daily_vol)))
+    _intraday(conn, "5m", "2026-11-25 14:30", 5, 78, price=100.0, volume=10)  # sum 780
+    issues = run_checks(conn, 1, date(2026, 11, 26), recent_sessions=1)
+    assert [(i.kind, i.interval) for i in issues] == (
+        [("interval_mismatch", "5m")] if flagged else [])
