@@ -139,3 +139,21 @@ def test_web_holdings_real():
     assert len(s.nasdaq100()) > 90
     h = s.etf_holdings("XLK")
     assert h and h[0][1] >= h[-1][1]
+
+
+def test_parsers_raise_on_empty_result():
+    with pytest.raises(ValueError):
+        parse_nasdaq100_tables([pd.DataFrame({"Ticker": [None, "-"]})])
+    raw = pd.DataFrame([["Ticker", "Weight"], ["-", 1.0], ["XYZ", 0.0]])
+    with pytest.raises(ValueError):
+        parse_ssga_holdings(raw)
+
+
+def test_empty_holdings_do_not_wipe_same_day_snapshot(conn):
+    refresh_universe(conn, cfg(), FakeHoldingsSource(["A1", "B1"], {"XLK": xlk()}), TODAY, NOW)
+    res = refresh_universe(conn, cfg(), FakeHoldingsSource([], {"XLK": []}), TODAY, NOW)
+    assert set(res["errors"]) == {"NDX", "XLK"}
+    n = lambda src: conn.execute(  # noqa: E731
+        "SELECT COUNT(*) FROM universe_snapshots WHERE snapshot_date=? AND source=?",
+        (TODAY, src)).fetchone()[0]
+    assert n("NDX") == 2 and n("XLK") == 12

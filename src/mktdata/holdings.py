@@ -41,6 +41,8 @@ def parse_nasdaq100_tables(tables: list[pd.DataFrame]) -> list[str]:
                 t = normalize_ticker(v)
                 if t and t not in out:
                     out.append(t)
+            if not out:
+                raise ValueError("Ticker column contained no tickers")
             return out
     raise ValueError("no table with a Ticker column found")
 
@@ -69,6 +71,8 @@ def parse_ssga_holdings(raw: pd.DataFrame) -> list[tuple[str, float]]:
             continue
         seen.add(t)
         out.append((t, float(w)))
+    if not out:
+        raise ValueError("no holdings with a ticker and positive weight")
     out.sort(key=lambda x: x[1], reverse=True)
     return out
 

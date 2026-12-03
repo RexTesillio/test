@@ -23,12 +23,19 @@ def refresh_universe(conn: sqlite3.Connection, cfg: UniverseConfig, holdings: Ho
     ndx: list[str] | None = None
     try:
         ndx = holdings.nasdaq100()
+        if not ndx:
+            ndx = None
+            errors["NDX"] = "ValueError: empty result (snapshot left untouched)"
     except Exception as e:  # noqa: BLE001 - one failing source must not stop the others
         errors["NDX"] = f"{type(e).__name__}: {e}"
     sector: dict[str, list[tuple[str, float]]] = {}
     for etf in cfg.sector_etfs:
         try:
-            sector[etf] = holdings.etf_holdings(etf)
+            rows = holdings.etf_holdings(etf)
+            if not rows:
+                errors[etf] = "ValueError: empty result (snapshot left untouched)"
+            else:
+                sector[etf] = rows
         except Exception as e:  # noqa: BLE001
             errors[etf] = f"{type(e).__name__}: {e}"
 
