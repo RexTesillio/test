@@ -57,7 +57,8 @@ def normalize(raw: pd.DataFrame, interval: str) -> pd.DataFrame:
         "volume": df["Volume"].fillna(0).astype("int64").to_numpy(),
         "adj_close": adj.to_numpy() if hasattr(adj, "to_numpy") else adj,
     })
-    return out.sort_values("ts").reset_index(drop=True)[BAR_COLUMNS]
+    out = out.sort_values("ts", kind="stable").drop_duplicates("ts", keep="last")
+    return out.reset_index(drop=True)[BAR_COLUMNS]
 
 
 class YFinanceSource:
@@ -65,6 +66,9 @@ class YFinanceSource:
                  sleep: Callable[[float], None] = time.sleep):
         self._now = now
         self._sleep = sleep
+        # yfinance otherwise swallows download errors and returns an empty frame,
+        # which would be indistinguishable from "no data". (raise_errors= is deprecated.)
+        yf.config.debug.hide_exceptions = False
 
     def fetch_bars(self, symbol: str, interval: str, start: datetime | None) -> pd.DataFrame:
         if interval not in INTERVALS:
@@ -77,6 +81,8 @@ class YFinanceSource:
             else:
                 kwargs["start"] = start
         else:
+            if start is not None and start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
             earliest = self._now() - timedelta(days=MAX_LOOKBACK_DAYS[interval])
             kwargs["start"] = earliest if start is None or start < earliest else start
         self._sleep(0.5)

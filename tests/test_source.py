@@ -83,3 +83,37 @@ def test_fetch_bars_clips_intraday_start_and_sleeps(monkeypatch):
 def test_yfinance_smoke():
     start = datetime.now(timezone.utc) - timedelta(days=10)
     assert len(YFinanceSource().fetch_bars("SPY", "1d", start=start)) > 0
+
+
+def test_normalize_dedups_ts_keeping_last():
+    idx = pd.DatetimeIndex(["2026-03-02", "2026-03-02", "2026-03-03"],
+                           tz="America/New_York")
+    out = normalize(raw_frame(idx), "1d")
+    assert len(out) == 2
+    assert out["open"].iloc[0] == 11.0  # second of the duplicate pair
+
+
+def test_fetch_bars_accepts_naive_start_and_raises_on_errors(monkeypatch):
+    import mktdata.source as source
+    ticker = FakeTicker()
+    monkeypatch.setattr(source.yf, "Ticker", lambda s: ticker)
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    src = YFinanceSource(now=lambda: now, sleep=lambda s: None)
+    src.fetch_bars("SPY", "1h", start=datetime(2026, 5, 30))  # naive: no TypeError
+    assert ticker.kwargs["start"] == datetime(2026, 5, 30, tzinfo=timezone.utc)
+    assert source.yf.config.debug.hide_exceptions is False
+
+
+def test_fetch_actions_maps_splits_and_dividends(monkeypatch):
+    import mktdata.source as source
+    from mktdata.source import Action
+
+    class T:
+        splits = pd.Series([2.0, 0.0], index=pd.DatetimeIndex(
+            ["2026-01-05", "2026-02-05"], tz="America/New_York"))
+        dividends = pd.Series([0.5], index=pd.DatetimeIndex(
+            ["2026-01-20"], tz="America/New_York"))
+
+    monkeypatch.setattr(source.yf, "Ticker", lambda s: T())
+    out = YFinanceSource(sleep=lambda s: None).fetch_actions("SPY")
+    assert out == [Action("2026-01-05", "split", 2.0), Action("2026-01-20", "dividend", 0.5)]
