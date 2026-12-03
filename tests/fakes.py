@@ -1,0 +1,31 @@
+"""Test doubles for price sources."""
+from __future__ import annotations
+
+import pandas as pd
+
+from mktdata.source import BAR_COLUMNS, Action
+
+
+class FakePriceSource:
+    def __init__(self, bars: dict[tuple[str, str], pd.DataFrame] | None = None,
+                 actions: dict[str, list[Action]] | None = None,
+                 fail: set[str] | frozenset[str] | tuple = ()):
+        self.bars = bars or {}
+        self.actions = actions or {}
+        self.fail = set(fail)
+        self.calls: list[tuple] = []
+
+    def fetch_bars(self, symbol, interval, start):
+        self.calls.append(("fetch_bars", symbol, interval, start))
+        if symbol in self.fail:
+            raise RuntimeError(f"fake failure for {symbol}")
+        df = self.bars.get((symbol, interval))
+        if df is None:
+            return pd.DataFrame(columns=BAR_COLUMNS)
+        return df.copy()
+
+    def fetch_actions(self, symbol):
+        self.calls.append(("fetch_actions", symbol))
+        if symbol in self.fail:
+            raise RuntimeError(f"fake failure for {symbol}")
+        return list(self.actions.get(symbol, []))

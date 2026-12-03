@@ -3,7 +3,10 @@ name = "mktdata"
 version = "0.1.0"
 description = "US stock OHLCV collector writing to a single SQLite file"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pandas>=3.1.2",
+    "yfinance>=1.8.0",
+]
 
 [project.scripts]
 mktdata = "mktdata.cli:main"

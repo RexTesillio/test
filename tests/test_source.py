@@ -1,0 +1,85 @@
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+import pytest
+
+from mktdata.source import BAR_COLUMNS, YFinanceSource, normalize
+
+
+def raw_frame(index, adj=True, nan_rows=()):
+    n = len(index)
+    data = {
+        "Open": [10.0 + i for i in range(n)],
+        "High": [11.0 + i for i in range(n)],
+        "Low": [9.0 + i for i in range(n)],
+        "Close": [10.5 + i for i in range(n)],
+    }
+    if adj:
+        data["Adj Close"] = [10.4 + i for i in range(n)]
+    data["Volume"] = [1000 * (i + 1) for i in range(n)]
+    df = pd.DataFrame(data, index=index)
+    for r in nan_rows:
+        df.iloc[r, df.columns.get_loc("Close")] = float("nan")
+    return df
+
+
+def test_normalize_daily_uses_session_date_midnight_utc():
+    idx = pd.DatetimeIndex(["2026-03-02 00:00:00-05:00"], tz="America/New_York")
+    out = normalize(raw_frame(idx), "1d")
+    assert list(out.columns) == BAR_COLUMNS
+    assert out["ts"].iloc[0] == 1772409600
+    assert out["volume"].iloc[0] == 1000
+    assert out["adj_close"].iloc[0] == pytest.approx(10.4)
+
+
+def test_normalize_converts_new_york_dst_to_utc():
+    idx = pd.DatetimeIndex(["2026-03-06 09:30:00-05:00", "2026-03-09 09:30:00-04:00"],
+                           tz="America/New_York")
+    out = normalize(raw_frame(idx, adj=False), "5m")
+    got = [datetime.fromtimestamp(t, timezone.utc) for t in out["ts"]]
+    assert got == [datetime(2026, 3, 6, 14, 30, tzinfo=timezone.utc),
+                   datetime(2026, 3, 9, 13, 30, tzinfo=timezone.utc)]
+    assert out["adj_close"].isna().all()
+
+
+def test_normalize_drops_nan_rows():
+    idx = pd.DatetimeIndex(["2026-03-02", "2026-03-03", "2026-03-04"],
+                           tz="America/New_York")
+    out = normalize(raw_frame(idx, nan_rows=(1,)), "1d")
+    assert len(out) == 2
+    assert out["ts"].is_monotonic_increasing
+
+
+def test_normalize_empty():
+    out = normalize(pd.DataFrame(), "1d")
+    assert out.empty
+    assert list(out.columns) == BAR_COLUMNS
+
+
+class FakeTicker:
+    def __init__(self):
+        self.kwargs = None
+
+    def history(self, **kwargs):
+        self.kwargs = kwargs
+        return pd.DataFrame()
+
+
+def test_fetch_bars_clips_intraday_start_and_sleeps(monkeypatch):
+    import mktdata.source as source
+    ticker = FakeTicker()
+    monkeypatch.setattr(source.yf, "Ticker", lambda s: ticker)
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    sleeps = []
+    src = YFinanceSource(now=lambda: now, sleep=sleeps.append)
+    out = src.fetch_bars("SPY", "5m", start=now - timedelta(days=400))
+    assert out.empty and list(out.columns) == BAR_COLUMNS
+    assert ticker.kwargs["start"] == now - timedelta(days=59)
+    assert ticker.kwargs["auto_adjust"] is False and ticker.kwargs["prepost"] is False
+    assert sleeps == [0.5]
+
+
+@pytest.mark.network
+def test_yfinance_smoke():
+    start = datetime.now(timezone.utc) - timedelta(days=10)
+    assert len(YFinanceSource().fetch_bars("SPY", "1d", start=start)) > 0

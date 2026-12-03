@@ -1,0 +1,94 @@
+"""Price source Protocol, yfinance normalization, and the yfinance adapter."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Protocol
+
+import pandas as pd
+import yfinance as yf
+
+INTERVALS = ("1d", "1h", "5m")
+MAX_LOOKBACK_DAYS = {"1h": 729, "5m": 59}
+BAR_COLUMNS = ["ts", "open", "high", "low", "close", "volume", "adj_close"]
+
+_OHLC = ["Open", "High", "Low", "Close"]
+
+
+@dataclass(frozen=True)
+class Action:
+    date: str  # YYYY-MM-DD
+    kind: str
+    value: float
+
+
+class PriceSource(Protocol):
+    def fetch_bars(self, symbol: str, interval: str, start: datetime | None) -> pd.DataFrame: ...
+
+    def fetch_actions(self, symbol: str) -> list[Action]: ...
+
+
+def _empty() -> pd.DataFrame:
+    return pd.DataFrame(columns=BAR_COLUMNS)
+
+
+def normalize(raw: pd.DataFrame, interval: str) -> pd.DataFrame:
+    if raw is None or raw.empty:
+        return _empty()
+    df = raw.dropna(subset=_OHLC)
+    if df.empty:
+        return _empty()
+    idx = df.index
+    if interval == "1d":
+        # Exchange-local session date at 00:00 UTC.
+        ts = pd.DatetimeIndex(idx.tz_localize(None) if idx.tz is not None else idx).normalize()
+        secs = ts.tz_localize("UTC")
+    else:
+        secs = idx.tz_convert("UTC") if idx.tz is not None else idx.tz_localize("UTC")
+    adj = df["Adj Close"].astype(float) if (
+        interval == "1d" and "Adj Close" in df.columns) else float("nan")
+    out = pd.DataFrame({
+        "ts": (secs.astype("datetime64[s, UTC]").astype("int64")),
+        "open": df["Open"].astype(float).to_numpy(),
+        "high": df["High"].astype(float).to_numpy(),
+        "low": df["Low"].astype(float).to_numpy(),
+        "close": df["Close"].astype(float).to_numpy(),
+        "volume": df["Volume"].fillna(0).astype("int64").to_numpy(),
+        "adj_close": adj.to_numpy() if hasattr(adj, "to_numpy") else adj,
+    })
+    return out.sort_values("ts").reset_index(drop=True)[BAR_COLUMNS]
+
+
+class YFinanceSource:
+    def __init__(self, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 sleep: Callable[[float], None] = time.sleep):
+        self._now = now
+        self._sleep = sleep
+
+    def fetch_bars(self, symbol: str, interval: str, start: datetime | None) -> pd.DataFrame:
+        if interval not in INTERVALS:
+            raise ValueError(f"unsupported interval {interval!r}")
+        kwargs = {"interval": interval, "auto_adjust": False, "actions": False,
+                  "prepost": False}
+        if interval == "1d":
+            if start is None:
+                kwargs["period"] = "max"
+            else:
+                kwargs["start"] = start
+        else:
+            earliest = self._now() - timedelta(days=MAX_LOOKBACK_DAYS[interval])
+            kwargs["start"] = earliest if start is None or start < earliest else start
+        self._sleep(0.5)
+        return normalize(yf.Ticker(symbol).history(**kwargs), interval)
+
+    def fetch_actions(self, symbol: str) -> list[Action]:
+        ticker = yf.Ticker(symbol)
+        self._sleep(0.5)
+        actions: list[Action] = []
+        for kind, series in (("split", ticker.splits), ("dividend", ticker.dividends)):
+            for ts, value in series.items():
+                if value == 0 or pd.isna(value):
+                    continue
+                actions.append(Action(pd.Timestamp(ts).strftime("%Y-%m-%d"), kind, float(value)))
+        return sorted(actions, key=lambda a: (a.date, a.kind))
