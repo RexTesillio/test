@@ -102,10 +102,12 @@ def run_checks(conn: sqlite3.Connection, run_id: int, today: date, calendar=None
         if daily:
             first = min(daily)
             lo = int(np.searchsorted(session_ts, first, side="left"))
-            for ts in session_ts[lo:]:
-                if int(ts) not in daily:
-                    issues.append(Issue(symbol, "1d", "missing_day",
-                                        f"no 1d bar for session {_fmt(int(ts))[:10]}", int(ts)))
+            # last completed session is reported as `stale`; don't double-report it
+            expected_days = session_ts[lo:-1]
+            have = np.fromiter(daily, dtype="int64", count=len(daily))
+            for ts in np.setdiff1d(expected_days, have):
+                issues.append(Issue(symbol, "1d", "missing_day",
+                                    f"no 1d bar for session {_fmt(int(ts))[:10]}", int(ts)))
 
         # --- intraday: missing_bars ---
         for interval in INTRADAY_MINUTES:

@@ -55,6 +55,18 @@ def test_bad_ohlc_flagged(conn):
     assert [(i.kind, i.ts) for i in issues] == [("bad_ohlc", _ts("2026-11-25"))]
 
 
+@pytest.mark.parametrize("row", [
+    (100, 101, 100.5, 100, 1000),   # low > min(open, close)
+    (0, 1, 0, 1, 1000),             # price <= 0
+    (100, 101, 99, 100, -5),        # volume < 0
+])
+def test_bad_ohlc_other_branches(conn, row):
+    _daily(conn, ["2026-11-24"])
+    upsert_bars(conn, "AAA", "1d", _df([(_ts("2026-11-25"), *row)]), 1, NOW)
+    issues = run_checks(conn, 1, date(2026, 11, 26))
+    assert [(i.kind, i.ts) for i in issues] == [("bad_ohlc", _ts("2026-11-25"))]
+
+
 def test_missing_day_uses_exchange_calendar(conn):
     # Wed 11-25 present, Thu 11-26 Thanksgiving (closed), Fri 11-27 present,
     # Mon 11-30 missing, Tue 12-01 present.
@@ -63,11 +75,32 @@ def test_missing_day_uses_exchange_calendar(conn):
     assert [(i.kind, i.ts) for i in issues] == [("missing_day", _ts("2026-11-30"))]
 
 
+def test_missing_last_session_reported_once_as_stale(conn):
+    _daily(conn, ["2026-11-24", "2026-11-25"])
+    issues = run_checks(conn, 1, date(2026, 11, 27))  # last completed session: 11-25 (11-26 closed)
+    assert issues == []
+    issues = run_checks(conn, 2, date(2026, 11, 30))  # last completed: 11-27, absent
+    assert [(i.kind, i.ts) for i in issues] == [("stale", _ts("2026-11-27"))]
+
+
+def test_today_session_excluded(conn):
+    _daily(conn, ["2026-11-24", "2026-11-25"])
+    # today=11-27 is a session day with no bar yet; must not be stale/missing
+    assert run_checks(conn, 1, date(2026, 11, 27)) == []
+    upsert_bars(conn, "AAA", "1d", _df([(_ts("2026-11-27"), 100, 90, 99, 100, 1)]), 1, NOW)
+    assert run_checks(conn, 2, date(2026, 11, 27)) == []  # bad row on today ignored
+
+
 def test_early_close_expects_42_five_minute_bars(conn):
     _daily(conn, ["2026-11-27"], volume=420)
     _intraday(conn, "5m", "2026-11-27 14:30", 5, 42)
     assert run_checks(conn, 1, date(2026, 11, 28), recent_sessions=1) == []
-    conn.execute("DELETE FROM bars WHERE interval='5m' AND ts=?", (_ts("2026-11-27 17:55"),))
+    # fresh symbol with only 41 bars (last one absent)
+    conn.execute("INSERT INTO symbols(symbol, kind, first_seen) VALUES('BBB','stock','2026-01-01')")
+    start = _ts("2026-11-27 14:30")
+    upsert_bars(conn, "BBB", "1d", _df([(_ts("2026-11-27"), 100, 101, 99, 100, 410)]), 1, NOW)
+    upsert_bars(conn, "BBB", "5m", _df([(start + i * 300, 100, 101, 99, 100, 10)
+                                        for i in range(41)]), 1, NOW)
     issues = run_checks(conn, 2, date(2026, 11, 28), recent_sessions=1)
     assert [(i.kind, i.interval) for i in issues] == [("missing_bars", "5m")]
     assert "41 of 42" in issues[0].detail
@@ -127,3 +160,12 @@ def test_issues_persisted_with_run_id(conn):
     assert issues and len(rows) == len(issues)
     assert all(r[0] == 7 and r[1] == "AAA" for r in rows)
     assert sorted(r[3] for r in rows) == sorted(i.kind for i in issues)
+
+
+def test_interval_mismatch_1h(conn):
+    _daily(conn, ["2026-11-25"], price=100.0, volume=70)
+    _intraday(conn, "1h", "2026-11-25 14:30", 60, 7, price=400.0, volume=10)
+    issues = run_checks(conn, 1, date(2026, 11, 26), recent_sessions=1)
+    assert [(i.kind, i.interval) for i in issues] == [("interval_mismatch", "1h")]
+    _intraday(conn, "1h", "2026-11-25 14:30", 60, 7, price=100.0, volume=10)
+    assert run_checks(conn, 2, date(2026, 11, 26), recent_sessions=1) == []
