@@ -1,12 +1,18 @@
 """Holdings sources: Nasdaq-100 constituents and sector ETF holdings."""
 from __future__ import annotations
 
-import pandas as pd
+import io
 from typing import Protocol
 
-NASDAQ100_URL = "https://en.wikipedia.org/wiki/Nasdaq-100"
+import pandas as pd
+import requests
+
+NASDAQ100_URL = "https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies"
 SSGA_URL = ("https://www.ssga.com/us/en/intermediary/library-content/products/"
             "fund-data/etfs/us/holdings-daily-us-en-{etf}.xlsx")
+
+
+HEADERS = {"User-Agent": "mktdata/0.1 (personal research)"}
 
 
 class HoldingsSource(Protocol):
@@ -59,7 +65,7 @@ def parse_ssga_holdings(raw: pd.DataFrame) -> list[tuple[str, float]]:
     for i in range(header_idx + 1, len(raw)):
         t = normalize_ticker(raw.iat[i, t_col])
         w = pd.to_numeric(raw.iat[i, w_col], errors="coerce")
-        if t is None or pd.isna(w) or t in seen:
+        if t is None or pd.isna(w) or w <= 0 or t in seen:  # w<=0: futures offsets
             continue
         seen.add(t)
         out.append((t, float(w)))
@@ -67,10 +73,17 @@ def parse_ssga_holdings(raw: pd.DataFrame) -> list[tuple[str, float]]:
     return out
 
 
+def _get(url: str) -> requests.Response:
+    r = requests.get(url, headers=HEADERS, allow_redirects=True, timeout=60)
+    r.raise_for_status()
+    return r
+
+
 class WebHoldingsSource:
     def nasdaq100(self) -> list[str]:
-        return parse_nasdaq100_tables(pd.read_html(NASDAQ100_URL))
+        return parse_nasdaq100_tables(pd.read_html(io.StringIO(_get(NASDAQ100_URL).text)))
 
     def etf_holdings(self, etf: str) -> list[tuple[str, float]]:
-        raw = pd.read_excel(SSGA_URL.format(etf=etf.lower()), header=None, engine="openpyxl")
+        content = _get(SSGA_URL.format(etf=etf.lower())).content
+        raw = pd.read_excel(io.BytesIO(content), header=None, engine="openpyxl")
         return parse_ssga_holdings(raw)

@@ -128,6 +128,7 @@ def test_parse_ssga_holdings():
         ["-", "US DOLLAR", "z", 0.1],
         [None, "Futures", "w", 0.2],
         ["AAPL", "Apple", "v", 6.0],
+        ["IXTZ6", "Future", "u", -0.009],
     ])
     assert parse_ssga_holdings(raw) == [("BRK-B", 7.5), ("AAPL", 6.0), ("MSFT", 5.0)]
 
